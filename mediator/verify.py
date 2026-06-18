@@ -70,7 +70,7 @@ def parse_commands(text: str) -> list[ProposedCommand]:
     return out
 
 
-def plan_verification(config: Config, task: str, filename: str, code: str,
+async def plan_verification(config: Config, task: str, filename: str, code: str,
                       language: str = "") -> list[ProposedCommand]:
     """Ask the Verifier agent for commands that would validate this code."""
     agent = build_agent(config, "verifier")
@@ -79,5 +79,5 @@ def plan_verification(config: Config, task: str, filename: str, code: str,
         f"FILE: {filename}\n```{language}\n{code}\n```\n\n"
         "Propose the shell commands worth running to verify this code, per your format."
     )
-    reply = agent.respond(prompt)
+    reply = await agent.respond(prompt)
     return parse_commands(reply)

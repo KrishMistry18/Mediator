@@ -27,7 +27,7 @@ NO_ISSUES_TOKEN = "NO_CRITICAL_ISSUES"
 EventCb = Callable[[dict], None] | None
 
 
-def summarize_project(config: Config, file_results: list[dict]) -> str:
+async def summarize_project(config: Config, file_results: list[dict]) -> str:
     """Cross-file Mediator pass: an overall assessment from per-file verdicts."""
     if not file_results:
         return "No files were reviewed."
@@ -50,7 +50,7 @@ def summarize_project(config: Config, file_results: list[dict]) -> str:
         "CROSS_CUTTING (problems that span multiple files, if any)\n"
         "NEXT_STEPS (what to fix first)."
     )
-    return agent.respond(prompt)
+    return await agent.respond(prompt)
 
 
 @dataclass
@@ -123,7 +123,7 @@ class Orchestrator:
         )
 
     # -- main loop --------------------------------------------------------
-    def run(self, task: str, filename: str, code: str, language: str = "",
+    async def run(self, task: str, filename: str, code: str, language: str = "",
             on_event: EventCb = None) -> DebateResult:
         def emit(ev: dict) -> None:
             if on_event:
@@ -140,38 +140,52 @@ class Orchestrator:
         # Round 0 — Author's initial review.
         thinking("author", 0)
         seed = self._author_seed(task, filename, code, language)
-        author_reply = self.author.respond(seed)
+        author_reply = await self.author.respond(seed)
         turn(0, "author", author_reply, self.author.model)
         latest_code = extract_last_code_block(author_reply) or code
 
         stopped_early = False
         rounds_run = 0
+        mediator_result = None
         for r in range(1, self.max_rounds + 1):
             rounds_run = r
 
             # Adversary attacks the latest code.
             thinking("adversary", r)
             adv_ctx = self._adversary_turn(task, filename, latest_code, language)
-            adv_reply = self.adversary.respond(adv_ctx)
+            adv_reply = await self.adversary.respond(adv_ctx)
             turn(r, "adversary", adv_reply, self.adversary.model)
-
-            if NO_ISSUES_TOKEN in adv_reply.upper():
-                stopped_early = True
-                break
 
             # Author fixes or defends.
             thinking("author", r)
             reb_ctx = self._author_rebuttal(task, filename, code, language)
-            author_reply = self.author.respond(reb_ctx)
+            author_reply = await self.author.respond(reb_ctx)
             turn(r, "author", author_reply, self.author.model)
             latest_code = extract_last_code_block(author_reply) or latest_code
 
-        # Final pass — the Mediator reconciles the whole debate.
-        thinking("mediator", rounds_run)
-        med_ctx = self._mediator_turn(task, filename, code, language)
-        med_reply = self.mediator.respond(med_ctx)
-        turn(rounds_run, "mediator", med_reply, self.mediator.model)
-        mediator_result = parse_mediator(med_reply)
+            # Mediator evaluates convergence.
+            thinking("mediator", r)
+            med_ctx = self._mediator_turn(task, filename, code, language)
+            med_reply = await self.mediator.respond(med_ctx)
+            turn(r, "mediator", med_reply, self.mediator.model)
+            mediator_result = parse_mediator(med_reply)
+
+            # Convergence check
+            if mediator_result.verdict_data:
+                if mediator_result.verdict_data.open_issues == 0 or mediator_result.verdict_data.agreement >= 0.9:
+                    stopped_early = True
+                    break
+            elif NO_ISSUES_TOKEN in adv_reply.upper():
+                stopped_early = True
+                break
+
+        # Fallback if max rounds reached without mediator finishing
+        if mediator_result is None:
+            thinking("mediator", rounds_run)
+            med_ctx = self._mediator_turn(task, filename, code, language)
+            med_reply = await self.mediator.respond(med_ctx)
+            turn(rounds_run, "mediator", med_reply, self.mediator.model)
+            mediator_result = parse_mediator(med_reply)
 
         emit({"type": "result", "rounds_run": rounds_run, "stopped_early": stopped_early,
               "security": mediator_result.security_verdict,

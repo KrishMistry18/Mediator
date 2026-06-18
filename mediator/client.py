@@ -33,10 +33,11 @@ class LLMClient:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key}"}
 
-    def list_models(self) -> list[str]:
+    async def list_models(self) -> list[str]:
         url = f"{self.base_url}/models"
         try:
-            resp = httpx.get(url, headers=self._headers(), timeout=self.timeout_seconds)
+            async with httpx.AsyncClient() as client:
+                resp = await client.get(url, headers=self._headers(), timeout=self.timeout_seconds)
             resp.raise_for_status()
         except httpx.ConnectError as exc:
             raise LLMError(
@@ -54,10 +55,10 @@ class LLMClient:
         data = resp.json()
         return [m.get("id", "") for m in data.get("data", []) if m.get("id")]
 
-    def chat(self, messages: list[dict[str, str]], model: str = "",
+    async def chat(self, messages: list[dict[str, str]], model: str = "",
              temperature: float = 0.5) -> str:
         if not model:
-            available = self.list_models()
+            available = await self.list_models()
             if not available:
                 raise LLMError(
                     f"No model available from {self.label}. "
@@ -72,8 +73,9 @@ class LLMClient:
             "temperature": temperature,
         }
         try:
-            resp = httpx.post(url, json=payload, headers=self._headers(),
-                              timeout=self.timeout_seconds)
+            async with httpx.AsyncClient() as client:
+                resp = await client.post(url, json=payload, headers=self._headers(),
+                                         timeout=self.timeout_seconds)
             resp.raise_for_status()
         except httpx.ConnectError as exc:
             raise LLMError(

@@ -51,6 +51,7 @@ class AgentConfig:
     provider: str = "local"
     model: str = ""  # empty => first model the provider reports (good for LM Studio)
     temperature: float = 0.5
+    persona: str = ""
 
 
 @dataclass
@@ -109,6 +110,7 @@ def load_config(path: str | Path = DEFAULT_CONFIG_PATH) -> Config:
             provider=cfg.get("provider", "local"),
             model=cfg.get("model", ""),
             temperature=float(cfg.get("temperature", 0.5)),
+            persona=cfg.get("persona", ""),
         )
     if not agents:
         agents = {

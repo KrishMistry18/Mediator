@@ -18,6 +18,7 @@ temperature = 0.4
 provider = "local"
 model = ""
 temperature = 0.7
+persona = "OWASP attacker"
 
 [agents.mediator]
 provider = "local"

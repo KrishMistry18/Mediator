@@ -100,4 +100,7 @@ class DebateLog:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(self.to_markdown(meta), encoding="utf-8")
+        import json
+        json_path = path.with_suffix(".json")
+        json_path.write_text(json.dumps({"meta": meta or {}, "turns": self.to_dicts()}, indent=2), encoding="utf-8")
         return path

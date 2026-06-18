@@ -13,6 +13,7 @@ use only (binds to 127.0.0.1 by default).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import queue
 import subprocess
@@ -67,11 +68,11 @@ def _debate_events(cfg: Config, task: str, filename: str, code: str, language: s
         try:
             t = task
             if refine:
-                t = refine_prompt(cfg, task)
+                t = asyncio.run(refine_prompt(cfg, task))
                 on_event({"type": "refined", "task": t})
             log = DebateLog(live=False)
             orch = Orchestrator(cfg, log)
-            orch.run(t, filename, code, language, on_event=on_event)
+            asyncio.run(orch.run(t, filename, code, language, on_event=on_event))
             try:
                 stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 log.save(Path("logs") / f"{stamp}_{Path(filename).stem}.md",
@@ -202,6 +203,20 @@ def create_app(config_path: str = "config.toml") -> FastAPI:
     def index() -> str:
         return (_STATIC / "index.html").read_text(encoding="utf-8")
 
+    @app.get("/replay/{log_id}", response_class=HTMLResponse)
+    def replay_page(log_id: str):
+        return (_STATIC / "replay.html").read_text(encoding="utf-8")
+
+    @app.get("/api/replay/{log_id}")
+    def get_replay(log_id: str):
+        log_path = Path("logs") / f"{log_id}.json"
+        if not log_path.exists():
+            return JSONResponse({"error": "Log not found."}, status_code=404)
+        try:
+            return json.loads(log_path.read_text(encoding="utf-8"))
+        except OSError:
+            return JSONResponse({"error": "Failed to read log."}, status_code=400)
+
     # -- workspace / files ------------------------------------------------
     @app.get("/api/config")
     def get_config():
@@ -316,17 +331,17 @@ def create_app(config_path: str = "config.toml") -> FastAPI:
 
     # -- agents -----------------------------------------------------------
     @app.post("/api/refine")
-    def api_refine(req: RefineRequest):
+    async def api_refine(req: RefineRequest):
         if not req.text.strip():
             return JSONResponse({"error": "Empty request."}, status_code=400)
         try:
-            refined = refine_prompt(_config(), req.text)
+            refined = await refine_prompt(_config(), req.text)
         except (ConfigError, LLMError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return {"refined": refined}
 
     @app.post("/api/review")
-    def api_review(req: ReviewRequest):
+    async def api_review(req: ReviewRequest):
         try:
             cfg = _config()
         except ConfigError as exc:
@@ -351,9 +366,9 @@ def create_app(config_path: str = "config.toml") -> FastAPI:
         log = DebateLog(live=False)
         try:
             if req.refine:
-                task = refine_prompt(cfg, req.task)
+                task = await refine_prompt(cfg, req.task)
             orch = Orchestrator(cfg, log)
-            result = orch.run(task, filename, code, language)
+            result = await orch.run(task, filename, code, language)
         except LLMError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -471,7 +486,7 @@ def create_app(config_path: str = "config.toml") -> FastAPI:
             # Cross-file Mediator pass.
             yield _ndjson({"type": "overall_thinking"})
             try:
-                overall = summarize_project(cfg, file_results)
+                overall = asyncio.run(summarize_project(cfg, file_results))
             except LLMError as exc:
                 overall = f"(Could not produce overall report: {exc})"
             yield _ndjson({"type": "overall", "content": overall,
@@ -482,7 +497,7 @@ def create_app(config_path: str = "config.toml") -> FastAPI:
 
     # -- verification planning (Phase 10): proposes commands, runs NOTHING ---
     @app.post("/api/verify/plan")
-    def verify_plan(req: ReviewRequest):
+    async def verify_plan(req: ReviewRequest):
         try:
             cfg = _config()
         except ConfigError as exc:
@@ -500,7 +515,7 @@ def create_app(config_path: str = "config.toml") -> FastAPI:
             return JSONResponse({"error": "No code to verify."}, status_code=400)
 
         try:
-            cmds = plan_verification(cfg, req.task, filename, code,
+            cmds = await plan_verification(cfg, req.task, filename, code,
                                      detect_language(Path(filename)))
         except LLMError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
@@ -509,7 +524,7 @@ def create_app(config_path: str = "config.toml") -> FastAPI:
 
     # -- project generation (Phase 11) -----------------------------------
     @app.post("/api/generate/plan")
-    def generate_plan(req: GenerateRequest):
+    async def generate_plan(req: GenerateRequest):
         try:
             cfg = _config()
         except ConfigError as exc:
@@ -518,7 +533,7 @@ def create_app(config_path: str = "config.toml") -> FastAPI:
             return JSONResponse({"error": "Describe what to build."}, status_code=400)
         from .scaffold import plan_project
         try:
-            plan = plan_project(cfg, req.request)
+            plan = await plan_project(cfg, req.request)
         except LLMError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         return _plan_dict(plan)
@@ -537,7 +552,7 @@ def create_app(config_path: str = "config.toml") -> FastAPI:
             from .scaffold import plan_project, generate_file
             from .verify import classify_risk
             try:
-                plan = plan_project(cfg, req.request)
+                plan = asyncio.run(plan_project(cfg, req.request))
             except LLMError as exc:
                 yield _ndjson({"type": "error", "message": str(exc)})
                 yield _ndjson({"type": "done"})
@@ -556,7 +571,7 @@ def create_app(config_path: str = "config.toml") -> FastAPI:
                 rel = str(target.relative_to(root)).replace("\\", "/")
                 yield _ndjson({"type": "file_writing", "path": rel, "purpose": spec.purpose})
                 try:
-                    content = generate_file(cfg, req.request, plan, spec)
+                    content = asyncio.run(generate_file(cfg, req.request, plan, spec))
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text(content, encoding="utf-8")
                 except (LLMError, OSError) as exc:

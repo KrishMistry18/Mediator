@@ -7,12 +7,18 @@ history and passes it in. This keeps roles composable and easy to test.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 
 from .client import LLMClient, client_for_role
 from .config import Config
 from .profiles import GENERIC, ModelProfile, profile_for
-from .prompts import ROLE_PROMPTS
+from .prompts import (
+    ROLE_PROMPTS,
+    SECURITY_LENS_PROMPT,
+    SPEC_LENS_PROMPT,
+    LOGIC_LENS_PROMPT
+)
 
 
 @dataclass
@@ -24,7 +30,7 @@ class Agent:
     temperature: float = 0.5
     profile: ModelProfile = GENERIC
 
-    def respond(self, user_content: str,
+    async def respond(self, user_content: str,
                 history: list[dict[str, str]] | None = None) -> str:
         """Produce a reply to ``user_content``, optionally with prior history.
 
@@ -38,11 +44,51 @@ class Agent:
         if history:
             messages.extend(history)
         messages.append({"role": "user", "content": self.profile.decorate_user(user_content)})
-        return self.client.chat(messages, model=self.model, temperature=self.temperature)
+        return await self.client.chat(messages, model=self.model, temperature=self.temperature)
 
 
-def build_agent(config: Config, role: str) -> Agent:
+@dataclass
+class AdversaryPanel:
+    role: str = "adversary"
+    model: str = ""
+    temperature: float = 0.5
+    lenses: list[Agent] = None
+
+    async def respond(self, user_content: str, history: list[dict[str, str]] | None = None) -> str:
+        import json
+        tasks = [lens.respond(user_content, history) for lens in self.lenses]
+        results = await asyncio.gather(*tasks)
+        
+        aggregated = []
+        for res in results:
+            # Try to extract JSON array
+            try:
+                start = res.find("[")
+                end = res.rfind("]")
+                if start != -1 and end != -1:
+                    data = json.loads(res[start:end+1])
+                    aggregated.extend(data)
+            except Exception:
+                pass
+        
+        if not aggregated:
+            return "NO_CRITICAL_ISSUES\nNo structured issues found by any lens."
+        
+        return json.dumps(aggregated, indent=2)
+
+def build_agent(config: Config, role: str) -> Agent | AdversaryPanel:
     """Construct an Agent for a role using config (provider, model, temperature)."""
+    if role == "adversary":
+        client, model = client_for_role(config, role)
+        agent_cfg = config.agent(role)
+        persona_prefix = f"You are adopting the persona of a {agent_cfg.persona}.\n" if agent_cfg.persona else ""
+        lenses = [
+            Agent("adversary_security", persona_prefix + SECURITY_LENS_PROMPT, client, model, agent_cfg.temperature, profile_for(model)),
+            Agent("adversary_spec", persona_prefix + SPEC_LENS_PROMPT, client, model, agent_cfg.temperature, profile_for(model)),
+            Agent("adversary_logic", persona_prefix + LOGIC_LENS_PROMPT, client, model, agent_cfg.temperature, profile_for(model)),
+        ]
+        return AdversaryPanel(model=model, temperature=agent_cfg.temperature, lenses=lenses)
+
     if role not in ROLE_PROMPTS:
         raise ValueError(f"Unknown agent role: {role!r}")
     client, model = client_for_role(config, role)
@@ -74,10 +120,10 @@ def build_prompt_engineer(config: Config) -> Agent:
     )
 
 
-def refine_prompt(config: Config, raw_request: str) -> str:
+async def refine_prompt(config: Config, raw_request: str) -> str:
     """Turn a rough human request into a structured, model-friendly brief."""
     agent = build_prompt_engineer(config)
-    return agent.respond(
+    return await agent.respond(
         "Rewrite the following request into the structured brief defined by your "
         f"instructions.\n\nUSER REQUEST:\n{raw_request}"
     )

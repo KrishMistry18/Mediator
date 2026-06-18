@@ -91,13 +91,13 @@ def parse_plan(text: str) -> ProjectPlan:
     )
 
 
-def plan_project(config: Config, request: str) -> ProjectPlan:
+async def plan_project(config: Config, request: str) -> ProjectPlan:
     agent = build_agent(config, "architect")
-    reply = agent.respond(f"PROJECT REQUEST:\n{request}\n\nProduce the build plan now.")
+    reply = await agent.respond(f"PROJECT REQUEST:\n{request}\n\nProduce the build plan now.")
     return parse_plan(reply)
 
 
-def generate_file(config: Config, request: str, plan: ProjectPlan,
+async def generate_file(config: Config, request: str, plan: ProjectPlan,
                   spec: FileSpec) -> str:
     """Ask the Builder for the full contents of one planned file."""
     agent = build_agent(config, "builder")
@@ -110,6 +110,6 @@ def generate_file(config: Config, request: str, plan: ProjectPlan,
         f"Purpose: {spec.purpose}\n\n"
         "Output ONLY its complete contents in a single fenced code block."
     )
-    reply = agent.respond(prompt)
+    reply = await agent.respond(prompt)
     code = extract_last_code_block(reply)
     return code if code is not None else reply.strip()

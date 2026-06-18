@@ -12,6 +12,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import asyncio
+import json
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -52,7 +55,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     return run_setup(console, config_path=Path(args.config))
 
 
-def cmd_ping(args: argparse.Namespace) -> int:
+async def cmd_ping(args: argparse.Namespace) -> int:
     config = _load(args.config)
     if config is None:
         return 1
@@ -77,7 +80,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
         console.print(f"[bold]{role}[/bold] -> {scope} @ {provider.base_url} "
                       f"(model: {model or 'auto'})")
         try:
-            reply = client.chat(
+            reply = await client.chat(
                 messages=[{"role": "user",
                            "content": "Reply with one short sentence to confirm you work."}],
                 model=model,
@@ -94,7 +97,7 @@ def cmd_ping(args: argparse.Namespace) -> int:
     return 1
 
 
-def cmd_review(args: argparse.Namespace) -> int:
+async def cmd_review(args: argparse.Namespace) -> int:
     config = _load(args.config)
     if config is None:
         return 1
@@ -103,11 +106,28 @@ def cmd_review(args: argparse.Namespace) -> int:
     if not target.exists() or not target.is_file():
         console.print(f"[red]File not found:[/red] {target}")
         return 1
-    try:
-        code = target.read_text(encoding="utf-8")
-    except (UnicodeDecodeError, OSError) as exc:
-        console.print(f"[red]Could not read {target}:[/red] {exc}")
-        return 1
+    
+    if args.diff:
+        try:
+            code = subprocess.check_output(
+                ["git", "diff", args.diff, str(target)],
+                text=True,
+                cwd=str(target.parent)
+            )
+            if not code.strip():
+                console.print(f"[yellow]No changes in {target} for {args.diff}.[/yellow]")
+                return 1
+            console.print(f"[dim]Reviewing diff for {target.name} against {args.diff}[/dim]")
+        except subprocess.CalledProcessError as exc:
+            console.print(f"[red]git diff failed:[/red] {exc}")
+            return 1
+    else:
+        try:
+            code = target.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError) as exc:
+            console.print(f"[red]Could not read {target}:[/red] {exc}")
+            return 1
+        
     if not code.strip():
         console.print(f"[yellow]{target} is empty — nothing to review.[/yellow]")
         return 1
@@ -125,7 +145,7 @@ def cmd_review(args: argparse.Namespace) -> int:
         from .agent import refine_prompt
         console.print("[dim]Refining the task into a structured brief...[/dim]")
         try:
-            task = refine_prompt(config, args.task)
+            task = await refine_prompt(config, args.task)
         except LLMError as exc:
             console.print(f"[bold red]Prompt refinement failed:[/bold red] {exc}")
             return 1
@@ -142,7 +162,7 @@ def cmd_review(args: argparse.Namespace) -> int:
     log = DebateLog(console=console, live=not args.quiet)
     orchestrator = Orchestrator(config, log)
     try:
-        result = orchestrator.run(task, target.name, code, detect_language(target))
+        result = await orchestrator.run(task, target.name, code, detect_language(target))
     except LLMError as exc:
         console.print(f"[bold red]Debate failed:[/bold red] {exc}")
         return 1
@@ -167,6 +187,13 @@ def cmd_review(args: argparse.Namespace) -> int:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     log_path = Path("logs") / f"{stamp}_{target.stem}.md"
     saved = log.save(log_path, meta)
+    
+    # Save json version
+    json_path = log_path.with_suffix(".json")
+    try:
+        json_path.write_text(json.dumps(log.to_dicts(), indent=2), encoding="utf-8")
+    except OSError:
+        pass
 
     # In quiet mode the turns weren't printed live; show the final result now.
     if args.quiet and med is not None:
@@ -240,7 +267,7 @@ def cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_prompt(args: argparse.Namespace) -> int:
+async def cmd_prompt(args: argparse.Namespace) -> int:
     config = _load(args.config)
     if config is None:
         return 1
@@ -265,7 +292,7 @@ def cmd_prompt(args: argparse.Namespace) -> int:
     from .agent import refine_prompt
     console.print("[dim]Refining into a structured brief...[/dim]\n")
     try:
-        refined = refine_prompt(config, raw)
+        refined = await refine_prompt(config, raw)
     except LLMError as exc:
         console.print(f"[bold red]Prompt refinement failed:[/bold red] {exc}")
         return 1
@@ -320,6 +347,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--refine", action="store_true",
         help="First rewrite the task into a structured brief via the Prompt Engineer.",
     )
+    review_p.add_argument(
+        "--diff", type=str, default=None, metavar="REF",
+        help="Review only changed hunks via 'git diff <REF> <FILE>'. Example: --diff HEAD~1",
+    )
     review_p.set_defaults(func=cmd_review)
 
     prompt_p = sub.add_parser("prompt", help="Rewrite a rough request into an AI-friendly brief.")
@@ -341,6 +372,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if asyncio.iscoroutinefunction(args.func):
+        return asyncio.run(args.func(args))
     return args.func(args)
 
 
