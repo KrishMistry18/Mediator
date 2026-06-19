@@ -1,6 +1,6 @@
 """System prompts for each agent role.
 
-Kept in sync with docs/PROMPTS.md. These are the live prompts used at runtime.
+These are the live prompts used at runtime.
 """
 
 from __future__ import annotations
